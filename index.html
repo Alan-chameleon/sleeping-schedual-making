@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>睡眠計時器與統計</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            primary: '#7c3aed',
+            accent: '#06b6d4'
+          }
+        }
+      }
+    }
+  </script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    .glass { background: rgba(255,255,255,0.04); backdrop-filter: blur(10px); }
+    html { scroll-behavior: smooth; }
+  </style>
+</head>
+<body class="dark bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <div class="max-w-5xl mx-auto p-6">
+    <header class="flex flex-col gap-4 md:flex-row md:items-center md:justify-between mb-6">
+      <div>
+        <p class="text-sm uppercase tracking-[0.25em] text-slate-400">睡眠記錄</p>
+        <h1 class="text-3xl font-semibold">睡眠計時器與統計</h1>
+      </div>
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <input id="sheet-id-input" type="text" placeholder="輸入 Google 試算表 ID" class="rounded-full border border-slate-700 bg-slate-900 px-4 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400" />
+        <button id="apply-sheet-btn" class="rounded-full bg-slate-800 border border-slate-700 px-4 py-2 text-sm hover:bg-slate-700 transition">套用試算表</button>
+      </div>
+      <nav class="flex flex-wrap gap-2">
+        <button id="tab-timer" class="px-4 py-2 rounded-full bg-primary text-slate-950 font-medium hover:bg-violet-600 transition">睡眠計時器</button>
+        <button id="tab-stats" class="px-4 py-2 rounded-full bg-slate-800 border border-slate-700 hover:bg-slate-700 transition">睡眠數據統計</button>
+      </nav>
+    </header>
+
+    <main class="glass rounded-3xl p-8 shadow-2xl shadow-slate-950/40 border border-slate-800">
+      <section id="page-timer">
+        <div class="flex flex-col items-center justify-center gap-8 py-16 text-center">
+          <div id="start-area">
+            <button id="start-btn" class="px-12 py-6 rounded-full bg-accent text-slate-950 text-xl font-semibold shadow-md shadow-cyan-500/20 hover:scale-[1.02] transition">開始睡眠</button>
+          </div>
+
+          <div id="running-area" class="hidden w-full max-w-xl">
+            <div class="rounded-3xl border border-slate-700 bg-slate-900/80 p-8 shadow-inner shadow-slate-900/40">
+              <div class="text-sm text-slate-400">目前已實施計時</div>
+              <div id="elapsed" class="text-5xl font-mono font-semibold mt-4">00:00:00</div>
+              <div class="mt-8 flex flex-col gap-3 sm:flex-row sm:justify-center">
+                <button id="pause-btn" class="px-8 py-3 rounded-full bg-amber-500 text-slate-950 font-medium hover:bg-amber-400 transition">暫停</button>
+                <button id="end-btn" class="px-8 py-3 rounded-full bg-rose-600 text-white font-medium hover:bg-rose-500 transition">結束</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="message-area" class="max-w-xl text-left text-slate-300 text-sm"></div>
+        </div>
+      </section>
+
+      <section id="page-stats" class="hidden">
+        <div class="grid gap-6 lg:grid-cols-2">
+          <div class="rounded-3xl border border-slate-700 bg-slate-900/80 p-6 shadow-inner shadow-slate-950/30">
+            <div class="mb-4 flex items-center justify-between">
+              <h2 class="text-lg font-semibold">睡眠時長（小時）</h2>
+              <span id="count-records" class="text-sm text-slate-400">0 筆紀錄</span>
+            </div>
+            <canvas id="chart-duration" height="240"></canvas>
+          </div>
+          <div class="rounded-3xl border border-slate-700 bg-slate-900/80 p-6 shadow-inner shadow-slate-950/30">
+            <div class="mb-4">
+              <h2 class="text-lg font-semibold">入睡時間（時:分）</h2>
+            </div>
+            <canvas id="chart-starttime" height="240"></canvas>
+          </div>
+        </div>
+        <div class="mt-8 rounded-3xl border border-slate-700 bg-slate-900/80 p-6">
+          <h3 class="text-lg font-semibold mb-4">睡眠歷史</h3>
+          <div id="records-list" class="space-y-3"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const GAS_API_URL = "https://script.google.com/macros/s/AKfycby3lf6LR1yZTtXP6Lk27GGxhjFuYHR4tWM5rKWHudZRLCSU6YPOB5tZPNf2RfB0_0Zvqg/exec";
+
+    function pad(n){ return String(n).padStart(2, '0'); }
+    function formatDisplay(iso){
+      const d = new Date(iso);
+      return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+    function formatDurationSeconds(sec){
+      const h = Math.floor(sec / 3600);
+      sec %= 3600;
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `${pad(h)}:${pad(m)}:${pad(s)}`;
+    }
+    function hhmmFromFraction(f){
+      const h = Math.floor(f);
+      const m = Math.round((f - h) * 60);
+      return `${pad(h)}:${pad(m)}`;
+    }
+
+    const tabTimer = document.getElementById('tab-timer');
+    const tabStats = document.getElementById('tab-stats');
+    const pageTimer = document.getElementById('page-timer');
+    const pageStats = document.getElementById('page-stats');
+    const sheetIdInput = document.getElementById('sheet-id-input');
+    const applySheetBtn = document.getElementById('apply-sheet-btn');
+    const startBtn = document.getElementById('start-btn');
+    const startArea = document.getElementById('start-area');
+    const runningArea = document.getElementById('running-area');
+    const elapsedEl = document.getElementById('elapsed');
+    const pauseBtn = document.getElementById('pause-btn');
+    const endBtn = document.getElementById('end-btn');
+    const messageArea = document.getElementById('message-area');
+    const recordsListEl = document.getElementById('records-list');
+    const countRecordsEl = document.getElementById('count-records');
+
+    const ctxDuration = document.getElementById('chart-duration').getContext('2d');
+    const ctxStart = document.getElementById('chart-starttime').getContext('2d');
+
+    let timerInterval = null;
+    let startTime = null;
+    let elapsedBeforePause = 0;
+    let paused = false;
+    let records = [];
+    let chartDuration = null;
+    let chartStartTime = null;
+
+    function showMessage(text, type='info'){
+      const colors = {
+        info: 'text-slate-300',
+        success: 'text-emerald-300',
+        error: 'text-rose-300'
+      };
+      messageArea.className = `max-w-xl text-left text-sm ${colors[type]}`;
+      messageArea.textContent = text;
+    }
+
+    function showPage(page){
+      if(page === 'timer'){
+        pageTimer.classList.remove('hidden');
+        pageStats.classList.add('hidden');
+        tabTimer.classList.add('bg-primary', 'text-slate-950');
+        tabTimer.classList.remove('bg-slate-800', 'text-slate-100');
+        tabStats.classList.remove('bg-primary', 'text-slate-950');
+        tabStats.classList.add('bg-slate-800', 'text-slate-100');
+      } else {
+        pageTimer.classList.add('hidden');
+        pageStats.classList.remove('hidden');
+        tabStats.classList.add('bg-primary', 'text-slate-950');
+        tabStats.classList.remove('bg-slate-800', 'text-slate-100');
+        tabTimer.classList.remove('bg-primary', 'text-slate-950');
+        tabTimer.classList.add('bg-slate-800', 'text-slate-100');
+      }
+    }
+
+    tabTimer.addEventListener('click', ()=> showPage('timer'));
+    tabStats.addEventListener('click', ()=> { showPage('stats'); renderRecords(); });
+
+    function getSheetId(){
+      return (sheetIdInput.value || '').trim();
+    }
+
+    function loadStoredSheetId(){
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = params.get('sheetId');
+      const fromStorage = localStorage.getItem('sleep-sheet-id');
+      sheetIdInput.value = fromQuery || fromStorage || '';
+    }
+
+    function saveSheetId(){
+      const sheetId = getSheetId();
+      if(sheetId){
+        localStorage.setItem('sleep-sheet-id', sheetId);
+        showMessage('已套用指定試算表，接下來會寫入這份試算表。', 'success');
+      } else {
+        localStorage.removeItem('sleep-sheet-id');
+        showMessage('已切回預設試算表。', 'info');
+      }
+      initialize();
+    }
+
+    applySheetBtn.addEventListener('click', saveSheetId);
+
+    function renderElapsed(){
+      const now = Date.now();
+      const elapsedMs = (startTime ? (now - startTime) : 0) + elapsedBeforePause;
+      const sec = Math.floor(elapsedMs / 1000);
+      elapsedEl.textContent = formatDurationSeconds(sec);
+    }
+
+    function startTimer(){
+      startTime = Date.now();
+      elapsedBeforePause = 0;
+      paused = false;
+      startArea.classList.add('hidden');
+      runningArea.classList.remove('hidden');
+      pauseBtn.textContent = '暫停';
+      renderElapsed();
+      timerInterval = setInterval(renderElapsed, 500);
+      showMessage('計時中，結束後資料會同步到 Google 試算表。');
+    }
+
+    function togglePause(){
+      if(!paused){
+        paused = true;
+        pauseBtn.textContent = '恢復';
+        clearInterval(timerInterval);
+        elapsedBeforePause += Date.now() - startTime;
+        startTime = null;
+        showMessage('已暫停，點擊「恢復」繼續計時。');
+      } else {
+        paused = false;
+        pauseBtn.textContent = '暫停';
+        startTime = Date.now();
+        timerInterval = setInterval(renderElapsed, 500);
+        showMessage('已恢復計時。');
+      }
+    }
+
+    async function postRecord(data){
+      const sheetId = getSheetId();
+      const url = new URL(GAS_API_URL);
+      if(sheetId){ url.searchParams.set('sheetId', sheetId); }
+
+      const response = await fetch(url.toString(), {
+        method: 'POST',
+        mode: 'cors',
+        headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+        body: JSON.stringify({ ...data, sheetId })
+      });
+      if(!response.ok) throw new Error(`POST 失敗：${response.status}`);
+      return await response.json();
+    }
+
+    async function fetchRecords(){
+      const sheetId = getSheetId();
+      const url = new URL(GAS_API_URL);
+      if(sheetId){ url.searchParams.set('sheetId', sheetId); }
+
+      const response = await fetch(url.toString(), { method: 'GET', mode: 'cors' });
+      if(!response.ok) throw new Error(`GET 失敗：${response.status}`);
+      return await response.json();
+    }
+
+    async function storeSleepRecord(record){
+      await postRecord(record);
+      records.push(record);
+      renderRecords();
+      updateCharts();
+    }
+
+    async function endTimer(){
+      const endTime = Date.now();
+      const totalMs = elapsedBeforePause + (startTime ? (endTime - startTime) : 0);
+      const durationHours = +(totalMs / 3600000).toFixed(3);
+      const startIso = new Date(endTime - totalMs).toISOString();
+      const endIso = new Date(endTime).toISOString();
+
+      const record = {
+        startIso,
+        endIso,
+        durationHours
+      };
+
+      try {
+        await storeSleepRecord(record);
+        showMessage('睡眠紀錄已儲存到 Google 試算表。', 'success');
+      } catch (error) {
+        console.error(error);
+        showMessage('儲存失敗，請檢查 GAS URL 或網路連線。', 'error');
+      }
+
+      clearInterval(timerInterval);
+      startTime = null;
+      elapsedBeforePause = 0;
+      paused = false;
+      runningArea.classList.add('hidden');
+      startArea.classList.remove('hidden');
+      elapsedEl.textContent = '00:00:00';
+    }
+
+    startBtn.addEventListener('click', startTimer);
+    pauseBtn.addEventListener('click', togglePause);
+    endBtn.addEventListener('click', ()=>{
+      if(confirm('確定要結束本次睡眠並儲存紀錄？')) endTimer();
+    });
+
+    function buildLabel(record){
+      return formatDisplay(record.startIso).split(' ')[0];
+    }
+
+    function updateCharts(){
+      const labels = records.map(buildLabel);
+      const durations = records.map(r => Number(r.durationHours));
+      const startPoints = records.map(r => {
+        const d = new Date(r.startIso);
+        return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+      });
+
+      if(!chartDuration){
+        chartDuration = new Chart(ctxDuration, {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [{
+              label: '睡眠時長（小時）',
+              data: durations,
+              borderColor: '#38bdf8',
+              backgroundColor: 'rgba(56,189,248,0.18)',
+              tension: 0.26,
+              fill: true,
+              pointRadius: 4,
+              pointBackgroundColor: '#38bdf8'
+            }]
+          },
+          options: {
+            responsive: true,
+            plugins: { legend: { labels: { color: '#cbd5e1' } } },
+            scales: {
+              x: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' } },
+              y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' }, title: { display: true, text: '小時', color: '#94a3b8' } }
+            }
+          }
+        });
+      } else {
+        chartDuration.data.labels = labels;
+        chartDuration.data.datasets[0].data = durations;
+        chartDuration.update();
+      }
+
+      if(!chartStartTime){
+        chartStartTime = new Chart(ctxStart, {
+          type: 'line',
+          data: {
+            labels,
+            datasets: [{
+              label: '入睡時間',
+              data: startPoints,
+              borderColor: '#c084fc',
+              backgroundColor: 'rgba(192,132,252,0.16)',
+              tension: 0.26,
+              fill: true,
+              pointRadius: 4,
+              pointBackgroundColor: '#c084fc'
+            }]
+          },
+          options: {
+            responsive: true,
+            plugins: { legend: { labels: { color: '#cbd5e1' } } },
+            scales: {
+              x: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' } },
+              y: {
+                min: 0,
+                max: 24,
+                ticks: {
+                  color: '#94a3b8',
+                  callback: v => hhmmFromFraction(v)
+                },
+                grid: { color: 'rgba(148,163,184,0.12)' },
+                title: { display: true, text: '時間 (HH:mm)', color: '#94a3b8' }
+              }
+            }
+          }
+        });
+      } else {
+        chartStartTime.data.labels = labels;
+        chartStartTime.data.datasets[0].data = startPoints;
+        chartStartTime.update();
+      }
+    }
+
+    function renderRecords(){
+      countRecordsEl.textContent = `${records.length} 筆紀錄`;
+      if(records.length === 0){
+        recordsListEl.innerHTML = `<div class="rounded-3xl border border-slate-700 bg-slate-950/70 p-4 text-slate-500">尚無睡眠紀錄，請先在「睡眠計時器」建立紀錄。</div>`;
+        return;
+      }
+      recordsListEl.innerHTML = records.slice().reverse().map(record => `
+        <div class="rounded-3xl border border-slate-700 bg-slate-950/70 p-4 grid gap-2 sm:grid-cols-[1fr_auto] items-center">
+          <div>
+            <div class="text-sm text-slate-300">${formatDisplay(record.startIso)} → ${formatDisplay(record.endIso)}</div>
+            <div class="text-sm text-slate-500">時長：${record.durationHours} 小時</div>
+          </div>
+          <div class="text-right text-slate-400 text-sm">${formatDurationSeconds(Math.round(record.durationHours * 3600))}</div>
+        </div>
+      `).join('');
+    }
+
+    async function initialize(){
+      loadStoredSheetId();
+      showPage('timer');
+      showMessage('正在載入歷史資料...');
+      try {
+        records = await fetchRecords();
+        showMessage('歷史資料已載入。切換到「睡眠數據統計」可查看圖表。', 'success');
+      } catch (error) {
+        console.error(error);
+        records = [];
+        showMessage('載入歷史資料失敗，請確認 GAS API URL 與部署設定。', 'error');
+      }
+      renderRecords();
+      updateCharts();
+    }
+
+    initialize();
+  </script>
+</body>
+</html>
